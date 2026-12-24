@@ -30,6 +30,15 @@ logs = [
     },
 ]
 
+SORTABLE_COLUMNS = {
+            "id": Log.id,
+            "timestamp": Log.timestamp,
+            "username": Log.username,
+            "action": Log.action,
+            "ip": Log.ip,
+            "severity": Log.severity,
+        }
+
 valid_severity = ["WARNING","INFO","ERROR","CRITICAL"]
 
 def run_rule(rule:Rule, db:Session):
@@ -192,23 +201,24 @@ def get_logs(db: Session = Depends(get_db), action: str | None = None,
                 severity: str | None = None,
                 start_time: datetime | None = None,
                 end_time: datetime | None = None,
+                order: str | None = "desc",
+                sort_by: str | None = "timestamp",
                 limit: int = Query(default=100, ge=1, le=1000),
                 offset: int = Query(default=0, ge=0)):
+        filters = {
+            Log.action: action,
+            Log.username: username,
+            Log.ip: ip,
+            Log.severity: severity
+        }
         stmt = select(Log)
-        if action is not None: 
-            stmt = stmt.where(Log.action==action)
-        if username is not None: 
-            stmt = stmt.where(Log.username==username)
-        if ip is not None: 
-            stmt = stmt.where(Log.ip==ip)
+        for column, value in filters.items():
+            if value is not None:
+                stmt = stmt.where(column == value)
         if start_time is not None:
             stmt = stmt.where(Log.timestamp >= start_time)
         if end_time is not None:
             stmt = stmt.where(Log.timestamp <= end_time)
-        if offset is not None:
-            stmt = stmt.offset(offset)
-        if severity is not None:
-            stmt = stmt.where(Log.severity==severity)
         if search is not None:
             pattern = f"%{search}%"
             condition = or_(
@@ -217,8 +227,19 @@ def get_logs(db: Session = Depends(get_db), action: str | None = None,
                 Log.ip.ilike(pattern)
             )
             stmt = stmt.where(condition)
+        if sort_by in SORTABLE_COLUMNS and order in ("asc", "desc"):
+            column = SORTABLE_COLUMNS[sort_by]
+            if order == "asc":
+                stmt = stmt.order_by(column.asc())
+            else:
+                stmt = stmt.order_by(column.desc())
+        else:
+            raise HTTPException(
+                status_code=422,
+                detail="Invalid sort column or order"
+            )
+        stmt = stmt.offset(offset)
         stmt = stmt.limit(limit)
-        stmt = stmt.order_by(Log.timestamp.desc())
         results = db.scalars(stmt).all()
 
         return results
