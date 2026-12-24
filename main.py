@@ -133,6 +133,37 @@ offset: int = Query(default=0, ge=0), db:Session = Depends(get_db)):
     stmt = stmt.order_by(Alert.id.desc())
     return db.scalars(stmt).all()
 
+@app.get("/alerts/{alert_id}/logs")
+def get_alert_logs(alert_id: int, db:Session = Depends(get_db)):
+    stmt = select(Alert).where(Alert.id == alert_id)
+    alert = db.scalars(stmt).first()
+    if alert is None:
+        raise HTTPException(
+            status_code=404,
+            detail="Alert Doesn't Exist"
+        )
+        
+    stmt = (
+        select(Log)
+        .join(AlertLog, Log.id == AlertLog.log_id)
+        .where(AlertLog.alert_id == alert_id)
+        .order_by(Log.timestamp.desc())
+    )
+    logs = db.scalars(stmt).all()
+    
+    return(logs)
+
+@app.get("/alerts/{alert_id}")
+def individual_alert(alert_id: int, db:Session = Depends(get_db)):
+    stmt = select(Alert).where(Alert.id == alert_id)
+    alert = db.scalars(stmt).first()
+    if alert is None:
+        raise HTTPException(
+            status_code=404,
+            detail="Alert Doesn't Exist"
+        )
+    return alert
+
 @app.patch("/alerts/{alert_id}/status")
 def patch_alerts( alert_id: int, body: PatchRequest, db: Session = Depends(get_db)):
     if body.status != "open" and body.status != "resolved":
@@ -151,26 +182,6 @@ def patch_alerts( alert_id: int, body: PatchRequest, db: Session = Depends(get_d
     db.commit()
     db.refresh(alert)
     return alert
-
-@app.get("/alerts/{alert_id}/logs")
-def get_logs_of_alert(alert_id:int, db:Session = Depends(get_db)):
-    stmt = (
-        select(Alert)
-        .where(Alert.id == alert_id)
-    )
-    alert = db.scalars(stmt).first()
-    if alert is None:
-        raise HTTPException(
-            status_code=404,
-            detail="Alert not found"
-        )
-    stmt = (
-        select(Log)
-        .join(AlertLog, AlertLog.log_id == Log.id)
-        .where(AlertLog.alert_id == alert_id)
-        )
-    log_objs = db.scalars(stmt).all()
-    return log_objs
     
 
 @app.get("/logs")
