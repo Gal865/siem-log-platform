@@ -1,6 +1,6 @@
 from fastapi import FastAPI, HTTPException, Query, Depends, UploadFile
 from sqlalchemy.orm import Session
-from sqlalchemy import select, or_
+from sqlalchemy import select, or_, func
 from database import get_db
 from models import Log, LogCreate, Base, RuleCreate, Rule, Alert, AlertLog, PatchRequest
 from database import engine
@@ -194,17 +194,18 @@ def patch_alerts( alert_id: int, body: PatchRequest, db: Session = Depends(get_d
     
 
 @app.get("/logs")
-def get_logs(db: Session = Depends(get_db), action: str | None = None,
-                username : str | None = None,
-                ip: str | None = None,
-                search: str | None = None,
-                severity: str | None = None,
-                start_time: datetime | None = None,
-                end_time: datetime | None = None,
-                order: str | None = "desc",
-                sort_by: str | None = "timestamp",
-                limit: int = Query(default=100, ge=1, le=1000),
-                offset: int = Query(default=0, ge=0)):
+def get_logs(db: Session = Depends(get_db), 
+            action: list[str] | None = Query(default=None),
+            username : list[str] | None = Query(default=None),
+            ip: list[str] | None = Query(default=None),
+            severity: list[str] | None = Query(default=None),
+            search: str | None = None,
+            start_time: datetime | None = None,
+            end_time: datetime | None = None,
+            order: str | None = "desc",
+            sort_by: str | None = "timestamp",
+            limit: int = Query(default=100, ge=1, le=1000),
+            offset: int = Query(default=0, ge=0)):
         filters = {
             Log.action: action,
             Log.username: username,
@@ -214,11 +215,17 @@ def get_logs(db: Session = Depends(get_db), action: str | None = None,
         stmt = select(Log)
         for column, value in filters.items():
             if value is not None:
-                stmt = stmt.where(column == value)
+                stmt = stmt.where(column.in_(value))
+        if start_time is not None and end_time is not None:
+            if start_time > end_time:
+                raise HTTPException(
+                status_code=422,
+                detail="Invalid time request"
+            )
         if start_time is not None:
             stmt = stmt.where(Log.timestamp >= start_time)
         if end_time is not None:
-            stmt = stmt.where(Log.timestamp <= end_time)
+                    stmt = stmt.where(Log.timestamp <= end_time)
         if search is not None:
             pattern = f"%{search}%"
             condition = or_(
@@ -227,6 +234,8 @@ def get_logs(db: Session = Depends(get_db), action: str | None = None,
                 Log.ip.ilike(pattern)
             )
             stmt = stmt.where(condition)
+        count_stmt = select(func.count()).select_from(stmt.subquery())
+        total = db.scalar(count_stmt)
         if sort_by in SORTABLE_COLUMNS and order in ("asc", "desc"):
             column = SORTABLE_COLUMNS[sort_by]
             if order == "asc":
@@ -238,11 +247,17 @@ def get_logs(db: Session = Depends(get_db), action: str | None = None,
                 status_code=422,
                 detail="Invalid sort column or order"
             )
+        
         stmt = stmt.offset(offset)
         stmt = stmt.limit(limit)
         results = db.scalars(stmt).all()
 
-        return results
+        return {
+            "total": total,
+            "limit": limit,
+            "offset": offset,
+            "results" : results
+        }
 
 @app.get("/logs/{log_id}")
 def get_log(log_id:int, db: Session = Depends(get_db)):
@@ -363,4 +378,61 @@ async def upload_file(file: UploadFile, db: Session = Depends(get_db)):
         "invalid_lines": invalid_logs,
     }
 
+@app.get("/stats/logs-by-severity")
+def logs_by_severity( db: Session = Depends(get_db)):
+    results_dict = {}
+    stmt = (
+        select(Log.severity, func.count())
+        .group_by(Log.severity)
+    )
+    results = db.execute(stmt)
+    for key,value in results:
+        results_dict[key] = value
 
+    return results_dict
+
+@app.get("/stats/top-ips")
+def top_ips(limit: int = Query(default=10, ge=1, le=100), db: Session = Depends(get_db)):
+    top_ips_lst = []
+    stmt = (
+        select(Log.ip, func.count())
+        .group_by(Log.ip)
+        .order_by(func.count().desc())
+        .limit(limit)
+        )
+    results = db.execute(stmt)
+    for k,v in results:
+        top_ips_lst.append({"ip":k,"count":v})
+
+    return top_ips_lst
+
+@app.get("/stats/top-actions")
+def top_actions(limit: int = Query(default=10, ge=1, le=100), db: Session = Depends(get_db)):
+    top_actions_lst = []
+    stmt = (
+        select(Log.action, func.count())
+        .group_by(Log.action)
+        .order_by(func.count().desc())
+        .limit(limit)
+    )
+    results = db.execute(stmt)
+    for k,v in results:
+        top_actions_lst.append({"action":k,"count":v})
+
+    return top_actions_lst
+
+#open/resolved
+@app.get("/stats/alerts-by-status")
+def alerts_by_status(db: Session = Depends(get_db)):
+    results_dict = {
+        "open":0,
+        "resolved":0
+    }
+    stmt = (
+        select(Alert.status, func.count())
+        .group_by(Alert.status)
+    )   
+    results = db.execute(stmt)
+    for k,v in results:
+        results_dict[k] = v
+    return results_dict
